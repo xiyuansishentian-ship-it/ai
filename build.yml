@@ -1,0 +1,199 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create project files
+        run: |
+          mkdir -p src/main/java/com/example/aichat src/main/assets
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "aichat"
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.example.aichat'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.aichat'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="AIコード相談" android:allowBackup="false"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > src/main/java/com/example/aichat/MainActivity.java <<'EOF'
+          package com.example.aichat;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  WebView web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  // 読み込むのはアプリ内のHTMLだけ
+                  web.getSettings().setAllowUniversalAccessFromFileURLs(true);
+                  web.setWebChromeClient(new WebChromeClient());
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+          }
+          EOF
+
+          cat > src/main/assets/index.html <<'EOF'
+          <!doctype html>
+          <html lang="ja">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <style>
+          body{margin:0;height:100vh;display:flex;flex-direction:column;background:#111;color:#eee;font-family:sans-serif}
+          header,footer{display:flex;gap:8px;padding:8px;background:#1c1c1c;align-items:center}
+          header b{flex:1}
+          #log{flex:1;overflow-y:auto;padding:8px}
+          .msg{margin:8px 0;padding:10px;border-radius:10px;background:#222;white-space:pre-wrap;word-break:break-word}
+          .user{background:#1d3b5c}
+          pre{background:#000;padding:8px;overflow-x:auto;white-space:pre}
+          textarea{flex:1;font-size:16px;background:#222;color:#eee;border:1px solid #444;border-radius:8px;padding:8px}
+          button{background:#3478f6;color:#fff;border:0;border-radius:8px;padding:8px 12px}
+          </style>
+          </head>
+          <body>
+          <header><b>AIコード相談</b><button id="cfg">設定</button><button id="clear">新規</button></header>
+          <div id="log"></div>
+          <footer><textarea id="input" rows="3" placeholder="質問やコードを入力"></textarea><button id="send">送信</button></footer>
+          <script>
+          const $ = id => document.getElementById(id);
+          const SYSTEM = 'あなたは優秀なプログラミングの先生です。日本語で、正確に、わかりやすく答えてください。コードは ``` で囲んでください。自信がないことは正直に伝えてください。';
+          let history = JSON.parse(localStorage.getItem('history') || '[]');
+
+          function copy(text) {
+            const t = document.createElement('textarea');
+            t.value = text;
+            document.body.appendChild(t);
+            t.select();
+            document.execCommand('copy');
+            t.remove();
+          }
+
+          function show(role, text) {
+            const box = document.createElement('div');
+            box.className = 'msg ' + role;
+            text.split('```').forEach((part, i) => {
+              if (i % 2 === 0) { box.append(part); return; }
+              const code = part.replace(/^[^\n]*\n/, '');
+              const pre = document.createElement('pre');
+              pre.textContent = code;
+              const b = document.createElement('button');
+              b.textContent = 'コピー';
+              b.onclick = () => { copy(code); b.textContent = 'コピーしました'; };
+              box.append(pre, b);
+            });
+            $('log').appendChild(box);
+            $('log').scrollTop = $('log').scrollHeight;
+            return box;
+          }
+
+          function settings() {
+            const key = prompt('Gemini APIキーを貼り付けてください', localStorage.getItem('key') || '');
+            if (key !== null) localStorage.setItem('key', key.trim());
+            const model = prompt('モデル名', localStorage.getItem('model') || 'gemini-4-hydrogen');
+            if (model !== null) localStorage.setItem('model', model.trim());
+          }
+
+          async function send() {
+            const text = $('input').value.trim();
+            const key = localStorage.getItem('key');
+            if (!text) return;
+            if (!key) { settings(); return; }
+            const model = localStorage.getItem('model') || 'gemini-4-hydrogen';
+            $('send').disabled = $('clear').disabled = true;
+            $('input').value = '';
+            show('user', text);
+            const wait = show('model', '考え中…');
+            const contents = history.concat({role: 'user', parts: [{text}]});
+            try {
+              const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+                body: JSON.stringify({system_instruction: {parts: [{text: SYSTEM}]}, contents})
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(res.status + ' ' + (data.error && data.error.message));
+              const parts = data.candidates?.[0]?.content?.parts || [];
+              const answer = parts.filter(p => !p.thought && p.text).map(p => p.text).join('');
+              if (!answer) throw new Error('回答が空でした');
+              wait.remove();
+              show('model', answer);
+              history = contents.concat({role: 'model', parts: [{text: answer}]}).slice(-20);
+              localStorage.setItem('history', JSON.stringify(history));
+            } catch (e) {
+              wait.textContent = 'エラー: ' + e.message;
+              $('input').value = text;
+            }
+            $('send').disabled = $('clear').disabled = false;
+          }
+
+          $('send').onclick = send;
+          $('cfg').onclick = settings;
+          $('clear').onclick = () => { history = []; localStorage.removeItem('history'); $('log').textContent = ''; };
+          history.forEach(m => show(m.role, m.parts[0].text));
+          </script>
+          </body>
+          </html>
+          EOF
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: aichat-apk
+          path: build/outputs/apk/debug/*.apk
